@@ -124,6 +124,35 @@ local function create_split()
   end
 end
 
+---Create a floating window with the given buffer
+---@param buf number Buffer to display in floating window
+---@param title string Title for the floating window
+---@return number win_id Window ID of the created floating window
+local function create_float_window(buf, title)
+  local float_opts = config.diff_opts.float_opts or {}
+
+  -- Calculate dimensions
+  local width = math.floor(vim.o.columns * (float_opts.width or 0.9))
+  local height = math.floor(vim.o.lines * (float_opts.height or 0.9))
+  local row = math.floor(vim.o.lines * (float_opts.row or 0.05))
+  local col = math.floor(vim.o.columns * (float_opts.col or 0.05))
+
+  local win_opts = {
+    relative = float_opts.relative or "editor",
+    width = width,
+    height = height,
+    row = row,
+    col = col,
+    style = float_opts.style or "minimal",
+    border = float_opts.border or "rounded",
+    title = title,
+    title_pos = "center",
+  }
+
+  local win = vim.api.nvim_open_win(buf, true, win_opts)
+  return win
+end
+
 ---Capture window-local options from a window
 ---@param win_id number Window ID to capture options from
 ---@return WindowOptions options Window options
@@ -1025,26 +1054,42 @@ function M._cleanup_diff_state(tab_name, reason)
       end
     end
   else
-    -- Close new diff window if still open (only if not in a new tab)
-    if diff_data.new_window and vim.api.nvim_win_is_valid(diff_data.new_window) then
-      pcall(vim.api.nvim_win_close, diff_data.new_window, true)
-    end
+    -- Handle floating windows cleanup
+    if diff_data.created_float then
+      -- Close all floating windows
+      if diff_data.float_windows then
+        for _, win in ipairs(diff_data.float_windows) do
+          if win and vim.api.nvim_win_is_valid(win) then
+            pcall(vim.api.nvim_win_close, win, true)
+          end
+        end
+      end
+      -- Also close original window if tracked separately
+      if diff_data.original_window and vim.api.nvim_win_is_valid(diff_data.original_window) then
+        pcall(vim.api.nvim_win_close, diff_data.original_window, true)
+      end
+    else
+      -- Close new diff window if still open (only if not in a new tab)
+      if diff_data.new_window and vim.api.nvim_win_is_valid(diff_data.new_window) then
+        pcall(vim.api.nvim_win_close, diff_data.new_window, true)
+      end
 
-    -- Turn off diff mode in target window if it still exists
-    if diff_data.target_window and vim.api.nvim_win_is_valid(diff_data.target_window) then
-      vim.api.nvim_win_call(diff_data.target_window, function()
-        vim.cmd("diffoff")
-      end)
-    end
+      -- Turn off diff mode in target window if it still exists
+      if diff_data.target_window and vim.api.nvim_win_is_valid(diff_data.target_window) then
+        vim.api.nvim_win_call(diff_data.target_window, function()
+          vim.cmd("diffoff")
+        end)
+      end
 
-    -- After closing the diff in the same tab, restore terminal width if visible
-    local terminal_win = find_claudecode_terminal_window()
-    if terminal_win and vim.api.nvim_win_is_valid(terminal_win) then
-      local terminal_config = config.terminal or {}
-      local split_width = terminal_config.split_width_percentage or 0.30
-      local total_width = vim.o.columns
-      local terminal_width = math.floor(total_width * split_width)
-      pcall(vim.api.nvim_win_set_width, terminal_win, terminal_width)
+      -- After closing the diff in the same tab, restore terminal width if visible
+      local terminal_win = find_claudecode_terminal_window()
+      if terminal_win and vim.api.nvim_win_is_valid(terminal_win) then
+        local terminal_config = config.terminal or {}
+        local split_width = terminal_config.split_width_percentage or 0.30
+        local total_width = vim.o.columns
+        local terminal_width = math.floor(total_width * split_width)
+        pcall(vim.api.nvim_win_set_width, terminal_win, terminal_width)
+      end
     end
   end
 
@@ -1078,6 +1123,106 @@ function M._cleanup_all_active_diffs(reason)
   end
 end
 
+---Create floating diff view with two side-by-side floating windows
+---@param old_file_path string Path to the original file
+---@param new_buffer NvimBuf New file buffer ID
+---@param tab_name string The diff identifier
+---@param is_new_file boolean Whether this is a new file
+---@param existing_buffer NvimBuf|nil Existing buffer for the file if already loaded
+---@return DiffLayoutInfo layout Info about the created diff layout
+function M._create_float_diff_view(old_file_path, new_buffer, tab_name, is_new_file, existing_buffer)
+  -- Create or load the original buffer
+  local original_buffer
+  if is_new_file then
+    original_buffer = vim.api.nvim_create_buf(false, true)
+    if not original_buffer or original_buffer == 0 then
+      error({ code = -32000, message = "Buffer creation failed", data = "Could not create original buffer" })
+    end
+    vim.api.nvim_buf_set_name(original_buffer, old_file_path .. " (NEW FILE)")
+    vim.api.nvim_buf_set_lines(original_buffer, 0, -1, false, {})
+    vim.api.nvim_buf_set_option(original_buffer, "buftype", "nofile")
+    vim.api.nvim_buf_set_option(original_buffer, "modifiable", false)
+    vim.api.nvim_buf_set_option(original_buffer, "readonly", true)
+  elseif existing_buffer and vim.api.nvim_buf_is_valid(existing_buffer) then
+    original_buffer = existing_buffer
+  else
+    -- Load the file into a new buffer
+    original_buffer = vim.api.nvim_create_buf(false, false)
+    vim.fn.bufload(original_buffer)
+    vim.api.nvim_buf_set_name(original_buffer, old_file_path)
+    vim.api.nvim_buf_call(original_buffer, function()
+      vim.cmd("edit " .. vim.fn.fnameescape(old_file_path))
+    end)
+  end
+
+  -- Calculate floating window dimensions (side by side)
+  local float_opts = config.diff_opts.float_opts or {}
+  local total_width = math.floor(vim.o.columns * (float_opts.width or 0.9))
+  local height = math.floor(vim.o.lines * (float_opts.height or 0.9))
+  local row = math.floor(vim.o.lines * (float_opts.row or 0.05))
+  local col_start = math.floor(vim.o.columns * (float_opts.col or 0.05))
+
+  local single_width = math.floor(total_width / 2) - 1
+
+  -- Create left floating window (original)
+  local left_win_opts = {
+    relative = float_opts.relative or "editor",
+    width = single_width,
+    height = height,
+    row = row,
+    col = col_start,
+    style = float_opts.style or "minimal",
+    border = float_opts.border or "rounded",
+    title = " Original ",
+    title_pos = "center",
+  }
+  local original_window = vim.api.nvim_open_win(original_buffer, false, left_win_opts)
+
+  -- Create right floating window (proposed)
+  local right_win_opts = {
+    relative = float_opts.relative or "editor",
+    width = single_width,
+    height = height,
+    row = row,
+    col = col_start + single_width + 2,
+    style = float_opts.style or "minimal",
+    border = float_opts.border or "rounded",
+    title = " Proposed ",
+    title_pos = "center",
+  }
+  local new_window = vim.api.nvim_open_win(new_buffer, true, right_win_opts)
+
+  -- Enable diff mode in both windows
+  vim.api.nvim_win_call(original_window, function()
+    vim.cmd("diffthis")
+  end)
+  vim.api.nvim_win_call(new_window, function()
+    vim.cmd("diffthis")
+  end)
+
+  -- Set filetype for syntax highlighting
+  local original_ft = detect_filetype(old_file_path, original_buffer)
+  if original_ft and original_ft ~= "" then
+    vim.api.nvim_set_option_value("filetype", original_ft, { buf = new_buffer })
+  end
+
+  -- Set buffer-local variables for diff tracking
+  vim.b[new_buffer].claudecode_diff_tab_name = tab_name
+  vim.b[new_buffer].claudecode_diff_new_win = new_window
+  vim.b[new_buffer].claudecode_diff_target_win = original_window
+
+  -- Focus the new buffer window
+  vim.api.nvim_set_current_win(new_window)
+
+  return {
+    new_window = new_window,
+    original_window = original_window,
+    target_window = original_window,
+    original_buffer = original_buffer,
+    original_buffer_created_by_plugin = is_new_file,
+  }
+end
+
 ---Set up blocking diff operation with simpler approach
 ---@param params table Parameters for the diff
 ---@param resolution_callback function Callback to call when diff resolves
@@ -1109,8 +1254,11 @@ function M._setup_blocking_diff(params, resolution_callback)
     -- Track new tab handle and original terminal visibility for robust cleanup
     local new_tab_handle = nil
     local had_terminal_in_original = false
+    local display_mode = (config and config.diff_opts and config.diff_opts.display_mode) or "split"
+    local created_float = false
+    local float_windows = {} -- Track floating windows for cleanup
 
-    if config and config.diff_opts and config.diff_opts.open_in_new_tab then
+    if display_mode == "tab" then
       original_tab_number, terminal_win_in_new_tab, had_terminal_in_original, new_tab_handle =
         display_terminal_in_new_tab()
       created_new_tab = true
@@ -1121,10 +1269,15 @@ function M._setup_blocking_diff(params, resolution_callback)
       -- Track extra metadata about terminal/tab for robust cleanup
       M._last_had_terminal_in_original = had_terminal_in_original -- for debugging
       M._last_new_tab_number = new_tab_handle -- for debugging
+    elseif display_mode == "float" then
+      created_float = true
+      -- For float mode, we'll create floating windows for both buffers
+      target_window = nil
+      existing_buffer = nil
     end
 
-    -- Only look for existing windows if we're NOT in a new tab
-    if not created_new_tab then
+    -- Only look for existing windows if we're NOT in a new tab and NOT in float mode
+    if not created_new_tab and not created_float then
       if old_file_exists then
         for _, buf in ipairs(vim.api.nvim_list_bufs()) do
           if vim.api.nvim_buf_is_valid(buf) and vim.api.nvim_buf_is_loaded(buf) then
@@ -1150,9 +1303,9 @@ function M._setup_blocking_diff(params, resolution_callback)
         target_window = find_main_editor_window()
       end
     end
-    -- If created_new_tab is true, target_window stays nil and will be created in the new tab
-    -- If we still can't find a suitable window AND we're not in a new tab, error out
-    if not target_window and not created_new_tab then
+    -- If created_new_tab or created_float is true, target_window stays nil and will be created
+    -- If we still can't find a suitable window AND we're not in a new tab or float mode, error out
+    if not target_window and not created_new_tab and not created_float then
       error({
         code = -32000,
         message = "No suitable editor window found",
@@ -1181,15 +1334,28 @@ function M._setup_blocking_diff(params, resolution_callback)
     vim.api.nvim_buf_set_option(new_buffer, "buftype", "acwrite") -- Allows saving but stays as scratch-like
     vim.api.nvim_buf_set_option(new_buffer, "modifiable", true)
 
-    local diff_info = M._create_diff_view_from_window(
-      target_window,
-      params.old_file_path,
-      new_buffer,
-      tab_name,
-      is_new_file,
-      terminal_win_in_new_tab,
-      existing_buffer
-    )
+    local diff_info
+    if created_float then
+      -- Create floating windows for diff mode
+      diff_info = M._create_float_diff_view(
+        params.old_file_path,
+        new_buffer,
+        tab_name,
+        is_new_file,
+        existing_buffer
+      )
+      float_windows = { diff_info.original_window, diff_info.new_window }
+    else
+      diff_info = M._create_diff_view_from_window(
+        target_window,
+        params.old_file_path,
+        new_buffer,
+        tab_name,
+        is_new_file,
+        terminal_win_in_new_tab,
+        existing_buffer
+      )
+    end
 
     local autocmd_ids = register_diff_autocmds(tab_name, new_buffer)
 
@@ -1210,6 +1376,8 @@ function M._setup_blocking_diff(params, resolution_callback)
       original_cursor_pos = original_cursor_pos,
       original_tab_number = original_tab_number,
       created_new_tab = created_new_tab,
+      created_float = created_float,
+      float_windows = float_windows,
       new_tab_number = new_tab_handle,
       had_terminal_in_original = had_terminal_in_original,
       terminal_win_in_new_tab = terminal_win_in_new_tab,
