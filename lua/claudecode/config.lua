@@ -21,8 +21,9 @@ M.defaults = {
   connection_timeout = 10000, -- Maximum time to wait for Claude Code to connect (milliseconds)
   queue_timeout = 5000, -- Maximum time to keep @ mentions in queue (milliseconds)
   diff_opts = {
-    layout = "vertical",
-    open_in_new_tab = false, -- Open diff in a new tab (false = use current tab)
+    display_mode = "split", -- "split" or "tab"
+    layout = "vertical", -- Only applies when display_mode = "split"
+    open_in_new_tab = false, -- DEPRECATED: Use display_mode = "tab" instead
     keep_terminal_focus = false, -- If true, moves focus back to terminal after diff opens
     hide_terminal_in_new_tab = false, -- If true and opening in a new tab, do not show Claude terminal there
     on_new_file_reject = "keep_empty", -- "keep_empty" leaves an empty buffer; "close_window" closes the placeholder split
@@ -114,6 +115,12 @@ function M.validate(config)
 
   assert(type(config.diff_opts) == "table", "diff_opts must be a table")
   -- New diff options (optional validation to allow backward compatibility)
+  if config.diff_opts.display_mode ~= nil then
+    assert(
+      config.diff_opts.display_mode == "split" or config.diff_opts.display_mode == "tab",
+      "diff_opts.display_mode must be 'split' or 'tab'"
+    )
+  end
   if config.diff_opts.layout ~= nil then
     assert(
       config.diff_opts.layout == "vertical" or config.diff_opts.layout == "horizontal",
@@ -212,6 +219,10 @@ function M.apply(user_config)
     -- Map open_in_current_tab -> open_in_new_tab (invert; only if not explicitly set)
     if d.open_in_new_tab == nil and type(d.open_in_current_tab) == "boolean" then
       d.open_in_new_tab = not d.open_in_current_tab
+    end
+    -- Map open_in_new_tab -> display_mode (only if display_mode not explicitly set)
+    if d.display_mode == nil and type(d.open_in_new_tab) == "boolean" then
+      d.display_mode = d.open_in_new_tab and "tab" or "split"
     end
   end
 

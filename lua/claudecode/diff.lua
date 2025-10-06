@@ -1109,8 +1109,9 @@ function M._setup_blocking_diff(params, resolution_callback)
     -- Track new tab handle and original terminal visibility for robust cleanup
     local new_tab_handle = nil
     local had_terminal_in_original = false
+    local display_mode = (config and config.diff_opts and config.diff_opts.display_mode) or "split"
 
-    if config and config.diff_opts and config.diff_opts.open_in_new_tab then
+    if display_mode == "tab" then
       original_tab_number, terminal_win_in_new_tab, had_terminal_in_original, new_tab_handle =
         display_terminal_in_new_tab()
       created_new_tab = true
